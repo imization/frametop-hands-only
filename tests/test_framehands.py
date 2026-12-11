@@ -57,11 +57,14 @@ class FrameHandsTest(unittest.TestCase):
             self.assertIn("right pinch: held", output.getvalue())
 
     def test_service_selection_is_isolated(self):
+        # the menu gesture (on unless MENU_GESTURE=0) needs the input helper, the pointer's other settings not
         with patch.object(cli, "config", return_value={"TRACKING": "1", "RENDER": "0"}):
-            self.assertEqual(cli.selected(), cli.UNITS[:2])
-        with patch.object(cli, "config", return_value={"TRACKING": "1", "RENDER": "0", "GESTURE_INPUT": "1"}):
             self.assertEqual(cli.selected(), cli.UNITS[:2] + ("framehands-input.service",))
-        with patch.object(cli, "config", return_value={"TRACKING": "1", "RENDER": "0", "HANDS_TOUCH": "1"}):
+        with patch.object(cli, "config", return_value={"TRACKING": "1", "RENDER": "0", "MENU_GESTURE": "0"}):
+            self.assertEqual(cli.selected(), cli.UNITS[:2])
+        with patch.object(cli, "config", return_value={"TRACKING": "1", "RENDER": "0", "GESTURE_INPUT": "1", "MENU_GESTURE": "0"}):
+            self.assertEqual(cli.selected(), cli.UNITS[:2] + ("framehands-input.service",))
+        with patch.object(cli, "config", return_value={"TRACKING": "1", "RENDER": "0", "HANDS_TOUCH": "1", "MENU_GESTURE": "0"}):
             self.assertEqual(cli.selected(), cli.UNITS[:2] + ("framehands-input.service",))
         with patch.object(cli, "config", return_value={"TRACKING": "0"}):
             self.assertEqual(cli.selected(), ())

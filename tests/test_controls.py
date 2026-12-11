@@ -62,6 +62,7 @@ class ControlTests(unittest.TestCase):
             return SimpleNamespace(returncode=0, stderr="")
         with tempfile.TemporaryDirectory() as tmp, patch.object(cli, "CONFIG", Path(tmp)/"config"), \
              patch.object(cli, "ctl", side_effect=fake_ctl), patch.object(cli, "active", return_value=True):
+            cli.CONFIG.write_text("MENU_GESTURE=0\n")   # the menu gesture alone would keep the input helper running
             self.assertEqual(cli.main(["touch-on"]), 0)
             self.assertIn(("enable", cli.UNITS[3]), commands)
             self.assertIn(("start", cli.UNITS[3]), commands)
@@ -78,11 +79,11 @@ class ControlTests(unittest.TestCase):
 
     def test_hand_colour_presets_persist_and_reject_unknown_values(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(cli, "CONFIG", Path(tmp)/"config"):
-            for name in ("red", "orange", "yellow", "green", "blue", "purple", "black", "white"):
+            for name in ("red", "orange", "yellow", "green", "blue", "purple", "black", "white", "paw"):
                 self.assertEqual(cli.main(["colour", name]), 0)
                 self.assertEqual(cli.config()["HANDS_VIEW_COLOUR"], name)
             self.assertEqual(cli.main(["colour", "ultraviolet"]), 1)
-            self.assertEqual(cli.config()["HANDS_VIEW_COLOUR"], "white")
+            self.assertEqual(cli.config()["HANDS_VIEW_COLOUR"], "paw")   # the last good one stays
 
     def test_touch_off_keeps_gesture_input_running(self):
         commands = []
@@ -95,6 +96,18 @@ class ControlTests(unittest.TestCase):
             self.assertEqual(cli.main(["touch-off"]), 0)
             self.assertIn(("enable", cli.UNITS[3]), commands)
             self.assertIn(("start", cli.UNITS[3]), commands)
+            self.assertNotIn(("stop", cli.UNITS[3]), commands)
+
+    def test_touch_off_keeps_input_helper_for_the_menu_gesture(self):
+        commands = []
+        def fake_ctl(*args, **_kwargs):
+            commands.append(args)
+            return SimpleNamespace(returncode=0, stderr="")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cli, "CONFIG", Path(tmp)/"config"), \
+             patch.object(cli, "ctl", side_effect=fake_ctl), patch.object(cli, "active", return_value=True):
+            cli.CONFIG.write_text("HANDS_TOUCH=1\n")   # MENU_GESTURE defaults on
+            self.assertEqual(cli.main(["touch-off"]), 0)
+            self.assertIn(("enable", cli.UNITS[3]), commands)
             self.assertNotIn(("stop", cli.UNITS[3]), commands)
 
     def test_visuals_toggle_only_starts_and_stops_the_view(self):

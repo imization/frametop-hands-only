@@ -103,6 +103,10 @@ MODELS = [
     ("mrtk2", "mrtk2", ("left.glb", "right.glb"),
      lambda s: mrtk2_names(s),
      {}),
+    # The paw (MIT, from Steam-Frame-Hand-Tracking): not a glTF, paw/paw.json (tools/paw-import.py)
+    # with the right hand only (the left is it mirrored) and a material class a vertex, which the
+    # renderer paints in the paw's palette (HANDS_VIEW_COLOUR=paw).
+    ("paw", "paw", ("mirror", "paw.json"), None, {}),
 ]
 
 def read_glb(path):
@@ -155,8 +159,24 @@ def node_matrix(n):
     return [[r[i][0] * sx, r[i][1] * sy, r[i][2] * sz, t[i]] for i in range(3)]
 
 
+def convert_paw(model, side):
+    """The paw's hand: paw.json is the right hand, already on WebXR's joints; the left is its mirror."""
+    path = os.path.join(ASSETS, model[1], model[2][1])
+    data = json.load(open(path))
+    pos, nrm, idx = [tuple(p) for p in data["pos"]], [tuple(n) for n in data["nrm"]], list(data["idx"])
+    bind = [list(p) for p in data["bind"]]
+    if side == 0:
+        pos = [(-x, y, z) for x, y, z in pos]
+        nrm = [(-x, y, z) for x, y, z in nrm]
+        bind = [[-p[0], p[1], p[2]] for p in bind]
+        idx = [idx[k + d] for k in range(0, len(idx), 3) for d in (0, 2, 1)]
+    return pos, nrm, data["joints"], data["weights"], idx, bind, data["cls"]
+
+
 def convert(model, side):
-    """One hand of a model: (vertices, normals, joints, weights, triangles, bind) as read."""
+    """One hand of a model: (vertices, normals, joints, weights, triangles, bind[, classes]) as read."""
+    if model[0] == "paw":
+        return convert_paw(model, side)
     name, folder, files, names, extra = model
     letter = "LR"[side]
     path, mirror = files[side], False
@@ -238,7 +258,8 @@ def convert(model, side):
 
 def quantize(model, side):
     path = f"{model[0]} {'left' if side == 0 else 'right'}"
-    pos, nrm, joints, weights, idx, bind = convert(model, side)
+    pos, nrm, joints, weights, idx, bind, *more = convert(model, side)
+    qcls = more[0] if more else None
     qpos = []
     for p in pos:
         q = [round(c / POS_STEP) for c in p]
@@ -263,7 +284,7 @@ def quantize(model, side):
     length = sum((a - b) ** 2 for a, b in zip(bind[0], bind[14])) ** 0.5
     if not 0.12 < length < 0.25:
         sys.exit(f"{path}: wrist to middle fingertip {length:.3f} m: not a hand in metres")
-    return {"pos": qpos, "nrm": qnrm, "joints": qj, "weights": qw, "idx": idx,
+    return {"pos": qpos, "nrm": qnrm, "joints": qj, "weights": qw, "idx": idx, "cls": qcls,
             "bind": bind, "verts": len(pos), "tris": len(idx) // 3}
 
 
@@ -297,6 +318,7 @@ def header():
            "    const uint8_t *joints;    // verts x 4: joints (WebXR order)",
            "    const uint8_t *weights;   // verts x 4: their weights, out of 255 (they add up to 255)",
            "    const uint16_t *idx;      // tris x 3",
+           "    const uint8_t *cls;       // verts x 1: the paw's material (0 fur, 1 bean); nullptr for the others",
            "    float bind[kJoints][3];   // the joints in the bind pose, metres",
            "};", "",
            "struct Model {",
@@ -321,8 +343,11 @@ def source():
             out += [array("int16_t", f"k{p}Pos", h["pos"]), array("int8_t", f"k{p}Nrm", h["nrm"]),
                     array("uint8_t", f"k{p}Joints", h["joints"]), array("uint8_t", f"k{p}Weights", h["weights"]),
                     array("uint16_t", f"k{p}Idx", h["idx"])]
+            if h["cls"] is not None:
+                out.append(array("uint8_t", f"k{p}Cls", h["cls"]))
+            cls = f"k{p}Cls" if h["cls"] is not None else "nullptr"
             bind = ", ".join("{" + ", ".join(f"{c:.6f}f" for c in j) + "}" for j in h["bind"])
-            sides.append(f"{{{h['verts']}, {h['tris']}, k{p}Pos, k{p}Nrm, k{p}Joints, k{p}Weights, k{p}Idx, {{{bind}}}}}")
+            sides.append(f"{{{h['verts']}, {h['tris']}, k{p}Pos, k{p}Nrm, k{p}Joints, k{p}Weights, k{p}Idx, {cls}, {{{bind}}}}}")
         entries.append(f'    {{"{name}", {{{sides[0]},\n' + " " * 17 + f"{sides[1]}}}}},")
     out += ["}  // namespace", "", "const Model kModel[kModels] = {"]
     out += entries

@@ -18,6 +18,7 @@ struct Hand {
     const uint8_t *joints;    // verts x 4: joints (WebXR order)
     const uint8_t *weights;   // verts x 4: their weights, out of 255 (they add up to 255)
     const uint16_t *idx;      // tris x 3
+    const uint8_t *cls;       // verts x 1: the paw's material (0 fur, 1 bean); nullptr for the others
     float bind[kJoints][3];   // the joints in the bind pose, metres
 };
 
@@ -26,7 +27,7 @@ struct Model {
     Hand hands[2];      // left, right
 };
 
-constexpr int kModels = 5;
+constexpr int kModels = 6;
 extern const Model kModel[kModels];
 
 }  // namespace handasset

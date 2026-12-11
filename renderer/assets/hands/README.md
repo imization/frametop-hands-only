@@ -9,6 +9,7 @@ FrameHands' overlay draws your hands with one of these (`HANDS_VIEW_MODEL` in `~
 | `mrtk3` | [mrtk3/](mrtk3/README.md) (right; the left mirrored) | MRTK3's OpenXR hand | BSD-3-Clause, (c) 2025 Mixed Reality Toolkit Contributors | 1399, 2794 |
 | `godot` | [godot/](godot/README.md) | Godot XR Tools' hands, by DigitalN8m4r3 (Miodrag Sejic) | CC0 1.0 | 1764, 3052 |
 | `mrtk2` | [mrtk2/](mrtk2/README.md) | MRTK2's rigged hand | MIT, (c) Microsoft Corporation | 1334, 2664 |
+| `paw` | [paw/](paw/README.md) | Steam-Frame-Hand-Tracking's paw, by ZzzDevXR | MIT, (c) 2026 ZzzDevXR | 1854, 3680 |
 
 `renderer/tools/hand-asset.py` maps each one's skeleton onto WebXR's 25 hand joints (the names it takes are in its MODELS) and turns them all into `handasset.cpp` (with `renderer/handasset.h` declaring it), which the FrameHands overlay compiles in once (`renderer/handskin.h` poses them). `renderer/build.sh` makes the data file in `renderer/build/` each build; run the script again after changing these files, for the header. `renderer/tools/hand-glb-clean.py` rewrote the converted ones (each README says how).
 

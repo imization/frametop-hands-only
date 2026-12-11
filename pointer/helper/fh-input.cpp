@@ -1,7 +1,14 @@
 // Dashboard and undocked-panel pointer. The SteamVR driver remains disconnected
 // until a bare hand is available for overlay input; no game input is synthesized.
+//
+// The menu gesture (MENU_GESTURE, on by default; palm_menu.h): thumb and index fingertips
+// touching with the palm toward the headset taps the virtual controller's system button, which
+// SteamVR's compositor binds to ToggleDashboard (fh_pointer_vrcompositor.json), as Meta Quest's
+// palm pinch opens its menu. That pinch is not a click. The pointer's ray and clicks run as
+// before: when GESTURE_INPUT or HANDS_TOUCH is on.
 #include "../../config/ftsock.h"
 #include "../../renderer/handcut.h"
+#include "palm_menu.h"
 #include "pointer_aim.h"
 
 #include <openvr.h>
@@ -205,6 +212,21 @@ int main() {
     bool touchOn = handcut::Setting("HANDS_TOUCH", "0") == "1";
     bool touchDebug = handcut::Setting("HANDS_TOUCH_DEBUG", "0") == "1";
     bool debug = handcut::Setting("DEBUG", "0") == "1";
+    // The menu gesture (see the top); the pointer (ray, clicks, touch) when gestures or touch are on, as
+    // the service's start condition has always had it: with neither, this helper runs for the menu alone.
+    bool menuOn = handcut::Setting("MENU_GESTURE", "1") != "0";
+    bool pointerOn = handcut::Setting("GESTURE_INPUT", "0") == "1" || touchOn;
+    palm_menu::Detector menu;
+    bool menuTrig[2]{};
+    // The system button's tap, a step at a time: connect the controller (role, show), press once it's
+    // there, release, and hide it again if the pointer isn't using it.
+    enum class Tap { Idle, Connecting, Pressed, Released };
+    Tap tap = Tap::Idle;
+    int64_t tapAt = 0;
+    bool tapShown = false;
+    constexpr int64_t kTapConnectNs = 250'000'000ll;   // the pointer's own claim waits 180 ms
+    constexpr int64_t kTapPressNs = 120'000'000ll;
+    constexpr int64_t kTapReleaseNs = 150'000'000ll;
     auto pointerSmoothness = [] {
         return std::clamp(std::atoi(handcut::Setting("HANDS_SMOOTHNESS", "50").c_str()), 0, 100);
     };
@@ -282,6 +304,8 @@ int main() {
             touchDebug = handcut::Setting("HANDS_TOUCH_DEBUG", "0") == "1";
             debug = handcut::Setting("DEBUG", "0") == "1";
             smoothness = pointerSmoothness();
+            menuOn = handcut::Setting("MENU_GESTURE", "1") != "0";
+            pointerOn = handcut::Setting("GESTURE_INPUT", "0") == "1" || touchOn;
         }
         vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount]{};
         vr::VRSystem()->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseRawAndUncalibrated, 0,
@@ -294,6 +318,15 @@ int main() {
         const handcut::Hand *measured[2]{};
         if (fresh) for (const auto &h : hands.shown()) side[h.right ? 1 : 0] = &h;
         if (fresh) for (const auto &h : hands.seen()) measured[h.right ? 1 : 0] = &h;
+        // The menu gesture, first: a pinch it takes is not a click.
+        for (int s = 0; s < 2; ++s) {
+            const auto &g = hands.pinch(s);
+            const auto *hand = menuOn && poses[0].bPoseIsValid && measured[s] && g.handId == measured[s]->id &&
+                               now - g.captureNs < kGestureStaleNs ? measured[s] : nullptr;
+            menuTrig[s] = menu.Update(s, hand ? hand->p : nullptr, s == 1, Position(poses[0].mDeviceToAbsoluteTracking),
+                                      g.begins, now);
+            if (menuTrig[s] && debug) std::fprintf(stderr, "fh-input menu: %s hand, palm pinch\n", s ? "right" : "left");
+        }
         bool ready[2]{};
         for (int s = 0; s < 2; ++s) {
             const auto &g = hands.pinch(s);
@@ -305,7 +338,7 @@ int main() {
             const bool recentlyAimed = s == owner && side[s] && side[s]->id == sentHandId &&
                                       sentAt && now - sentAt < kAimLossHoldNs;
             const bool located = side[s] && (side[s]->stereo || recentlyAimed || now - seenSince[s] >= 250'000'000ll);
-            if ((dashboard || floatPointer) && located && measured[s] && !hands.grip(s).down) {
+            if (pointerOn && (dashboard || floatPointer) && located && measured[s] && !hands.grip(s).down) {
                 const auto &headPose = poses[0].mDeviceToAbsoluteTracking;
                 const V knuckle = (Point(measured[s]->p[5])+Point(measured[s]->p[9]))*0.5;
                 const V fromHead = knuckle-Position(headPose);
@@ -344,7 +377,7 @@ int main() {
             const auto &g = hands.pinch(s);
             if (g.begins != begins[s]) {
                 begins[s] = g.begins;
-                if (ready[s] && !pressed && g.handId == measured[s]->id) {
+                if (ready[s] && !pressed && g.handId == measured[s]->id && !menuTrig[s]) {
                     pending[s] = now;
                     pendingHand[s] = g.handId;
                     if (s == owner && sentHandId == g.handId && sentAt && now - sentAt < kAimLossHoldNs) {
@@ -654,6 +687,29 @@ int main() {
                     releasePinch(now);
             }
         }
+        // The menu gesture's tap on the system button. If the pointer has the controller up already it just
+        // presses; else it connects the controller as the hand that pinched, and lets go of it afterwards.
+        if ((menuTrig[0] || menuTrig[1]) && tap == Tap::Idle) {
+            tapShown = showing;
+            if (!showing) {
+                Send(fd, menuTrig[1] ? "role right" : "role left");
+                Send(fd, "show");
+                tap = Tap::Connecting;
+            } else {
+                Send(fd, "btn system 1");
+                tap = Tap::Pressed;
+            }
+            tapAt = now;
+        } else if (tap == Tap::Connecting && now - tapAt >= kTapConnectNs) {
+            Send(fd, "btn system 1");
+            tap = Tap::Pressed, tapAt = now;
+        } else if (tap == Tap::Pressed && now - tapAt >= kTapPressNs) {
+            Send(fd, "btn system 0");
+            tap = Tap::Released, tapAt = now;
+        } else if (tap == Tap::Released && now - tapAt >= kTapReleaseNs) {
+            if (!tapShown && !showing) Send(fd, "hide");
+            tap = Tap::Idle;
+        }
         vr::VREvent_t event;
         while (vr::VRSystem()->PollNextEvent(&event, sizeof event)) {
             if (event.eventType == vr::VREvent_Quit) goto done;
@@ -674,6 +730,7 @@ int main() {
         std::this_thread::sleep_for(std::chrono::milliseconds(12));
     }
 done:
+    if (tap != Tap::Idle) Send(fd, "btn system 0");
     Send(fd, "btn trigger 0");
     releaseGrabLock();
     Send(fd, "hide");

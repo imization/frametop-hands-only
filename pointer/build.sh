@@ -5,6 +5,8 @@ mkdir -p build/include
 cxx=${CXX:-g++}
 "$cxx" -std=c++17 -O2 -Wall -o build/grab-pose-test tests/grab_pose_test.cpp
 build/grab-pose-test
+"$cxx" -std=c++17 -O2 -Wall -o build/palm-menu-test tests/palm_menu_test.cpp
+build/palm-menu-test
 . ../scripts/openvr.sh
 "$cxx" -std=c++17 -O2 -fPIC -shared -fvisibility=hidden -fno-math-errno \
   -static-libstdc++ -static-libgcc -Wall -Wno-unused-parameter -Ibuild/include \

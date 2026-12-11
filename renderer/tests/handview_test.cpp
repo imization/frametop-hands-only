@@ -10,6 +10,7 @@
 #include "../handrobot.h"
 #include "../handskin.h"
 #include "../roomview.h"
+#include "../../pointer/helper/palm_menu.h"
 
 #include <sys/stat.h>
 #include <unistd.h>
@@ -665,7 +666,82 @@ void TestHold() {
     CHECK(!s.Update(nullptr, frame, t + 4010 * ms, k));
 }
 
+// The paw (HANDS_VIEW_COLOUR=paw): a model with a material a vertex (fur, bean), beans on the palm
+// side only, the arm running back past the wrist, both hands alike.
+void TestPaw() {
+    const int paw = handskin::FindModel("paw");
+    CHECK(paw >= 0);
+    if (paw < 0) return;
+    for (int k = 0; k < handasset::kModels; ++k)
+        CHECK((handasset::kModel[k].hands[0].cls != nullptr) == (k == paw) && (handasset::kModel[k].hands[1].cls != nullptr) == (k == paw));
+    const handasset::Hand &l = handasset::kModel[paw].hands[0], &r = handasset::kModel[paw].hands[1];
+    CHECK(l.verts == r.verts && l.tris == r.tris && l.verts > 1000);
+    int beans = 0, fur = 0;
+    bool classes = true;
+    for (int i = 0; i < r.verts; ++i) {
+        classes = classes && r.cls[i] <= 1 && l.cls[i] == r.cls[i];
+        beans += r.cls[i] == 1, fur += r.cls[i] == 0;
+    }
+    CHECK(classes && beans > 300 && fur > 1000);
+    // the left hand is the right mirrored: the same vertices across x, and the wrist is where the model starts
+    bool mirrored = true;
+    for (int i = 0; i < r.verts; ++i)
+        mirrored = mirrored && l.pos[3 * i] == -r.pos[3 * i] && l.pos[3 * i + 1] == r.pos[3 * i + 1] && l.pos[3 * i + 2] == r.pos[3 * i + 2];
+    CHECK(mirrored);
+    // the arm is behind the wrist (bind y < 0) by 10 cm or more, the fingers ahead of it
+    float lowest = 0, highest = 0;
+    for (int i = 0; i < r.verts; ++i) lowest = std::min(lowest, r.pos[3 * i + 1] * handasset::kPosStep), highest = std::max(highest, r.pos[3 * i + 1] * handasset::kPosStep);
+    CHECK(lowest < -0.10f && highest > 0.15f);
+    // beans only on the palm's side: the bean vertices all lie on one side of the hand's plane (bind z)
+    int below = 0, above = 0;
+    for (int i = 0; i < r.verts; ++i)
+        if (r.cls[i] == 1) (r.pos[3 * i + 2] < 0 ? below : above)++;
+    CHECK(below > 10 * above);
+    // posed as a tracked hand, the beans face the palm's way (the renderer shades by the model's own normals)
+    for (bool right : {false, true}) {
+        const double at[3] = {0.1, -0.1, -0.4}, palm[3] = {0, 0, 1}, up[3] = {0, 1, -0.2};
+        handcut::Hand h;
+        CHECK(handskin::DemoPose("open", right, at, palm, up, 0, h));
+        handskin::Bones b;
+        CHECK(handskin::Pose(paw, h, b));
+        // the mean bean vertex, skinned, is nearer the head (z up) than the mean fur vertex of the back
+        double bean = 0, back = 0;
+        int nb = 0, nk = 0;
+        for (int i = 0; i < handskin::Vertices(paw, right); ++i) {
+            float p[3], q[3];
+            handskin::Skin(right, b, i, p);
+            handskin::BindVertex(paw, right, i, q);
+            if (handasset::kModel[paw].hands[right].cls[i] == 1) bean += p[2], ++nb;
+            else if (q[1] > 0.04f) back += p[2], ++nk;
+        }
+        CHECK(nb && nk && bean / nb > back / nk);
+    }
+}
+
+// The menu gesture's palm test against handskin's demo hands (the snapshots' "palm toward you" and
+// "palm away" rows): the palm normal palm_menu.h works out agrees with the way the demo's palm faces.
+void TestPalmMenu() {
+    const palm_menu::V head{0, 0, 0};
+    for (bool right : {false, true}) {
+        const double at[3] = {0.1 * (right ? 1 : -1), -0.1, -0.4};
+        const double towardUp[3] = {0, 1, -0.3}, awayUp[3] = {0, 1, 0.3};
+        const double toward[3] = {0, 0, 1}, away[3] = {0, 0, -1};
+        handcut::Hand a, b;
+        CHECK(handskin::DemoPose("open", right, at, toward, towardUp, 0, a));
+        CHECK(handskin::DemoPose("open", right, at, away, awayUp, 0, b));
+        const double ta = palm_menu::FacingDeg(a.p, right, head), tb = palm_menu::FacingDeg(b.p, right, head);
+        CHECK(ta < 35);
+        CHECK(tb > 145);
+        // and the pinch pose with the palm toward the head counts too (a thumb and a finger together)
+        handcut::Hand c;
+        CHECK(handskin::DemoPose("pinch", right, at, toward, towardUp, 0, c));
+        CHECK(palm_menu::FacingDeg(c.p, right, head) < 60);
+    }
+}
+
 int main() {
+    TestPaw();
+    TestPalmMenu();
     TestRoomView();
     TestHold();
     TestRobot();

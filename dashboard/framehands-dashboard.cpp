@@ -46,9 +46,12 @@ std::vector<uint8_t> pixels(W * H * 4);
 std::string updateStatus = "CHECK FOR UPDATES";
 std::string handColour = "white";
 std::string updateChannel = "stable";
-constexpr const char *kColourNames[] = {"red", "orange", "yellow", "green", "blue", "purple", "black", "white"};
+constexpr const char *kColourNames[] = {"red", "orange", "yellow", "green", "blue", "purple", "black", "white", "paw"};
+constexpr int kColours = sizeof kColourNames / sizeof kColourNames[0];
+constexpr int kSwatchStep = 124;   // the colour row's slots: kColour's width over their count (1120 / 9, rounded)
 constexpr RGB kColourSwatches[] = {{226, 98, 93}, {240, 159, 80}, {235, 207, 95}, {109, 185, 131},
-                                   {101, 159, 223}, {171, 128, 203}, {11, 17, 19}, {241, 245, 245}};
+                                   {101, 159, 223}, {171, 128, 203}, {11, 17, 19}, {241, 245, 245},
+                                   {60, 121, 165}};   // paw: its fur, #3c79a5, with its beans drawn on it
 
 std::vector<uint8_t> fontBytes;
 stbtt_fontinfo fontInfo{};
@@ -322,11 +325,16 @@ void Paint(bool enabled, bool visuals, bool touch, bool gamePause, int smoothnes
     std::string colour = handColour;
     if (!colour.empty()) colour[0] = char(std::toupper(static_cast<unsigned char>(colour[0])));
     TextAt(1090, 1058, colour, 24, muted);
-    for (int i = 0; i < 8; ++i) {
-        const int cx = 142 + 140 * i;
+    for (int i = 0; i < kColours; ++i) {
+        const int cx = 142 + kSwatchStep * i;
         if (handColour == kColourNames[i]) Circle(cx, 1142, 39, teal);
         Circle(cx, 1142, 30, kColourSwatches[i]);
         if (i == 6) { Circle(cx, 1142, 29, {11,17,19}); }
+        if (i == kColours - 1) {   // the paw: a pad and three toe beans, #f3b0e0
+            const RGB bean{243, 176, 224};
+            Circle(cx, 1148, 11, bean);
+            Circle(cx - 14, 1130, 5, bean), Circle(cx, 1126, 5, bean), Circle(cx + 14, 1130, 5, bean);
+        }
     }
 
     TextAt(56, 1226, "Updates", 26, muted);
@@ -584,7 +592,7 @@ int main(int argc, char **argv) {
                     break;
                 }
                 if (kColour.Contains(x, y)) {
-                    const int slot = std::clamp((int(x) - 72) / 140, 0, 7);
+                    const int slot = std::clamp((int(x) - 80) / kSwatchStep, 0, kColours - 1);
                     if (y >= 1102 && y < 1182) {
                         child = fork();
                         if (child == 0) {

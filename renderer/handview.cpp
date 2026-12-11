@@ -231,6 +231,102 @@ void main() {
     gl_FragColor = vec4(facing, f, light, 0.5 + 0.5 * vtip);
 })";
 
+// The paw (handasset's "paw", HANDS_VIEW_COLOUR=paw): the skinned model, painted per pixel in its
+// own palette instead of through the second pass's one colour. `cls` is the vertex's material
+// (0 fur, 1 bean); the arm is told from fur by the bind pose's height `vbind.y`, the wrist
+// being its origin. The reference design's colours are kPawFur..kPawBand below: fur on the hand
+// only down to the wrist, a light grey arm with a dark grey band round it, pink beans.
+const char *kPawVs = R"(
+attribute vec3 pos;       // the model's units (kPosStep)
+attribute vec3 nrm;
+attribute vec4 joints;
+attribute vec4 weights;
+attribute float cls;
+uniform vec4 bones[75];   // 25 joints' 3x4 matrices, a row each
+uniform float posStep;
+uniform mat4 mvp;
+uniform vec3 eye;
+varying vec3 vn;
+varying vec3 vv;
+varying vec3 vbind;
+varying float vcls;
+vec3 apply(float j, vec4 p) {
+    int k = int(j + 0.5) * 3;
+    return vec3(dot(bones[k], p), dot(bones[k + 1], p), dot(bones[k + 2], p));
+}
+void main() {
+    vec4 b = vec4(pos * posStep, 1.0), n = vec4(nrm, 0.0);
+    vec3 sp = weights.x * apply(joints.x, b) + weights.y * apply(joints.y, b) + weights.z * apply(joints.z, b) +
+              weights.w * apply(joints.w, b);
+    vec3 sn = weights.x * apply(joints.x, n) + weights.y * apply(joints.y, n) + weights.z * apply(joints.z, n) +
+              weights.w * apply(joints.w, n);
+    gl_Position = mvp * vec4(sp, 1.0);
+    vn = sn;
+    vv = eye - sp;
+    vbind = b.xyz;
+    vcls = cls;
+})";
+// Out: the pixel's colour, lit, and its opacity (the arm's end fades out).
+const char *kPawFs = R"(
+precision highp float;
+uniform float flash;   // 0..1: the flag flash's cyan
+varying vec3 vn;
+varying vec3 vv;
+varying vec3 vbind;
+varying float vcls;
+// the reference design's colours (sRGB, as the other presets): #3c79a5 fur, #f3b0e0 beans,
+// #999594 arm, #555a60 band
+const vec3 kPawFur = vec3(0.2353, 0.4745, 0.6471);
+const vec3 kPawBean = vec3(0.9529, 0.6902, 0.8784);
+const vec3 kPawArm = vec3(0.6000, 0.5843, 0.5804);
+const vec3 kPawBand = vec3(0.3333, 0.3529, 0.3765);
+void main() {
+    vec3 n = normalize(vn), v = normalize(vv);
+    float y = vbind.y;
+    // the arm's open end: its inside, seen through it, isn't drawn (a faded sleeve, not a tube)
+    if (!gl_FrontFacing && y < -0.0138) discard;
+    if (!gl_FrontFacing) n = -n;
+    // fur down to the wrist (the bind pose's y = -0.015 m), then the arm: light grey, with the dark
+    // band round it (4 to 7 cm back); the arm's end fades out (9.5 to 12.8 cm)
+    float arm = 1.0 - smoothstep(-0.0162, -0.0138, y);
+    float band = smoothstep(0.0388, 0.0412, -y) *
+                 (1.0 - smoothstep(0.0688, 0.0712, -y));
+    vec3 base = mix(kPawFur, mix(kPawArm, kPawBand, band), arm);
+    float bean = step(0.5, vcls);
+    base = mix(base, kPawBean, bean);
+    // the light from above, wrapped round (the underside is dimmer, not dark); a lit side shows
+    // the palette's own colour
+    float facing = abs(dot(n, v));
+    float light = 0.5 + 0.5 * n.y;
+    vec3 col = base * (0.70 + 0.30 * max(light, facing));
+    vec3 h = normalize(normalize(vec3(0.25, 1.0, 0.35)) + v);
+    col += vec3(1.0, 0.97, 0.92) * pow(max(dot(n, h), 0.0), 28.0) * 0.22 * bean;   // the beans' shine
+    col = mix(col, vec3(1.0), 0.16 * pow(1.0 - facing, 3.0));                       // fuzz at the edges
+    col = mix(col, vec3(0.30, 0.88, 1.0), 0.5 * flash);
+    float a = 1.0 - smoothstep(0.095, 0.128, -y);
+    if (a < 0.02) discard;
+    gl_FragColor = vec4(col, a);
+})";
+// ...and its second pass: the pixels as they are, over the outline's antialiasing (how much of
+// the pixel's neighbourhood is hand).
+const char *kPawRimFs = R"(
+precision highp float;
+uniform sampler2D tex;
+uniform vec4 box;
+uniform vec2 texel;
+varying vec2 uv;
+float hand(vec2 d) { return step(0.02, texture2D(tex, clamp(uv + d * texel, box.xy, box.zw)).a); }
+void main() {
+    vec4 c = texture2D(tex, uv);
+    if (c.a < 0.02) discard;
+    float cov = 2.0;
+    for (int i = 0; i < 8; ++i) {
+        float a = float(i) * 0.7853982;
+        cov += hand(vec2(cos(a), sin(a)) * 0.7);
+    }
+    gl_FragColor = vec4(c.rgb, c.a * (cov / 10.0));
+})";
+
 // The model's open wrist end, capped: where the eye looks into the hand through the cut the
 // fade makes (the stencil counts the hand's surfaces along each view: +1 each front face, -1 each
 // back face, so a view in through the cut comes out below 0), the cut plane's disc, its middle
@@ -387,6 +483,7 @@ struct Style {
     // the robot (kRobotRimFs): its shells', joints' and accents' colours, each material's opacity
     // (shell, joint, accent, line), and how much the shells and the joints shine
     float shell[3], dark[3], accent[3], opacity[4], shine[2];
+    float flash = 0;   // the flash command's pulse, 0..1 (the paw has no colours to tint: it goes cyan)
 };
 // ghost: Quest-like, light and see-through, glowing white toward its edges and at the fingertips;
 // solid: a matte light hand lit from above, with a soft cool rim light, over anything. The robot:
@@ -450,6 +547,9 @@ public:
                    const float tips[15], const struct Cut &cut, const Style &st);
     // ...or the robot, posed by `bones`.
     void DrawRobot(Output &o, const handrobot::Bones &bones, const handmesh::Quad &q, const double eyes[2][3], const Style &st);
+    // ...or the paw (a model with materials, handasset::Hand::cls), painted in its own palette.
+    void DrawPaw(Output &o, bool right, const handskin::Bones &bones, const handmesh::Quad &q, const double eyes[2][3],
+                 const Style &st);
     bool Passed(Output &o);
     // The output's pixels, RGBA, its first row the top (--snapshot).
     void Read(Output &o, std::vector<uint8_t> &rgba);
@@ -459,13 +559,13 @@ private:
     void Body(GLuint prog, const float tips[15]);
     void Eyes(const handmesh::Quad &q, const double eyes[2][3], GLuint prog, GLsizei count);
     void Cap(const handmesh::Quad &q, const double eyes[2][3], const Cut &cut);
-    void Rim(Output &o, const handmesh::Quad &q, const Style &st, bool robot = false);
+    void Rim(Output &o, const handmesh::Quad &q, const Style &st, bool robot = false, bool paw = false);
     int eye_ = 0;
     gbm_device *gbm_ = nullptr;
     EGLDisplay dpy_ = EGL_NO_DISPLAY;
     EGLContext ctx_ = EGL_NO_CONTEXT;
     std::vector<uint64_t> mods_;
-    GLuint body_ = 0, skin_ = 0, robot_ = 0, robotRim_ = 0, robotVbo_ = 0, robotIbo_ = 0, cap_ = 0, rim_ = 0, scratchTex_ = 0, scratchDepth_ = 0, scratch_ = 0, vbo_ = 0, ibo_ = 0, quad_ = 0;
+    GLuint body_ = 0, skin_ = 0, paw_ = 0, pawRim_ = 0, robot_ = 0, robotRim_ = 0, robotVbo_ = 0, robotIbo_ = 0, cap_ = 0, rim_ = 0, scratchTex_ = 0, scratchDepth_ = 0, scratch_ = 0, vbo_ = 0, ibo_ = 0, quad_ = 0;
     GLuint modelVbo_[handasset::kModels][2] = {}, modelIbo_[handasset::kModels][2] = {};   // the models' hands, uploaded once
 };
 
@@ -483,7 +583,9 @@ bool Gpu::Init(const std::vector<uint64_t> &modifiers, int eyePx) {
     rim_ = Program(kRimVs, kRimFs, {"pos"});
     robot_ = Program(kRobotVs, kRobotFs, {"pos", "nrm", "info"});
     robotRim_ = Program(kRimVs, kRobotRimFs, {"pos"});
-    if (!body_ || !skin_ || !cap_ || !rim_ || !robot_ || !robotRim_) return false;
+    paw_ = Program(kPawVs, kPawFs, {"pos", "nrm", "joints", "weights", "cls"});
+    pawRim_ = Program(kRimVs, kPawRimFs, {"pos"});
+    if (!body_ || !skin_ || !cap_ || !rim_ || !robot_ || !robotRim_ || !paw_ || !pawRim_) return false;
     // the scratch buffer: both eyes side by side, with depth and stencil (the cap)
     glGenTextures(1, &scratchTex_);
     glBindTexture(GL_TEXTURE_2D, scratchTex_);
@@ -514,12 +616,16 @@ bool Gpu::Init(const std::vector<uint64_t> &modifiers, int eyePx) {
     for (int k = 0; k < 2 * handasset::kModels; ++k) {
         const int model = k / 2, side = k % 2;
         const handasset::Hand &a = handasset::kModel[model].hands[side];
-        const size_t n = size_t(a.verts), sizes[4] = {n * 6, n * 3, n * 4, n * 4};
+        // (a model with materials, the paw's, has them last: a byte a vertex)
+        const size_t n = size_t(a.verts), sizes[5] = {n * 6, n * 3, n * 4, n * 4, a.cls ? n : 0};
         glBindBuffer(GL_ARRAY_BUFFER, modelVbo_[model][side]);
-        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(sizes[0] + sizes[1] + sizes[2] + sizes[3]), nullptr, GL_STATIC_DRAW);
-        const void *parts[4] = {a.pos, a.nrm, a.joints, a.weights};
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(sizes[0] + sizes[1] + sizes[2] + sizes[3] + sizes[4]), nullptr, GL_STATIC_DRAW);
+        const void *parts[5] = {a.pos, a.nrm, a.joints, a.weights, a.cls};
         size_t at = 0;
-        for (int k = 0; k < 4; ++k) glBufferSubData(GL_ARRAY_BUFFER, GLintptr(at), GLsizeiptr(sizes[k]), parts[k]), at += sizes[k];
+        for (int k = 0; k < 5; ++k) {
+            if (sizes[k]) glBufferSubData(GL_ARRAY_BUFFER, GLintptr(at), GLsizeiptr(sizes[k]), parts[k]);
+            at += sizes[k];
+        }
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, modelIbo_[model][side]);
         glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(a.tris * 3 * sizeof(uint16_t)), a.idx, GL_STATIC_DRAW);
     }
@@ -698,6 +804,29 @@ void Gpu::DrawModel(Output &o, bool right, const handskin::Bones &bones, const h
     Rim(o, q, st);
 }
 
+void Gpu::DrawPaw(Output &o, bool right, const handskin::Bones &bones, const handmesh::Quad &q, const double eyes[2][3],
+                  const Style &st) {
+    const float none[15] = {};
+    Body(paw_, none);
+    // no wrist cut and no cap: the arm runs on past the wrist and fades out by itself (kPawFs)
+    glUniform4fv(glGetUniformLocation(paw_, "bones"), 3 * handskin::kJoints, &bones.m[0][0]);
+    glUniform1f(glGetUniformLocation(paw_, "posStep"), handasset::kPosStep);
+    glUniform1f(glGetUniformLocation(paw_, "flash"), st.flash);
+    const handasset::Hand &a = handasset::kModel[bones.model].hands[right];
+    const size_t n = size_t(a.verts);
+    glBindBuffer(GL_ARRAY_BUFFER, modelVbo_[bones.model][right]);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, modelIbo_[bones.model][right]);
+    for (int k = 0; k < 5; ++k) glEnableVertexAttribArray(k);
+    glVertexAttribPointer(0, 3, GL_SHORT, GL_FALSE, 0, nullptr);
+    glVertexAttribPointer(1, 3, GL_BYTE, GL_TRUE, 0, reinterpret_cast<void *>(n * 6));
+    glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_FALSE, 0, reinterpret_cast<void *>(n * 9));
+    glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, 0, reinterpret_cast<void *>(n * 13));
+    glVertexAttribPointer(4, 1, GL_UNSIGNED_BYTE, GL_FALSE, 0, reinterpret_cast<void *>(n * 17));
+    Eyes(q, eyes, paw_, GLsizei(a.tris * 3));
+    for (int k = 1; k < 5; ++k) glDisableVertexAttribArray(k);
+    Rim(o, q, st, false, true);
+}
+
 void Gpu::DrawRobot(Output &o, const handrobot::Bones &bones, const handmesh::Quad &q, const double eyes[2][3], const Style &st) {
     const float none[15] = {};
     Body(robot_, none);
@@ -743,12 +872,12 @@ void Gpu::Cap(const handmesh::Quad &q, const double eyes[2][3], const Cut &cut) 
 }
 
 // The rim pass, from the scratch buffer into the output; fenced.
-void Gpu::Rim(Output &o, const handmesh::Quad &q, const Style &st, bool robot) {
+void Gpu::Rim(Output &o, const handmesh::Quad &q, const Style &st, bool robot, bool paw) {
     glDisable(GL_DEPTH_TEST);
     glBindFramebuffer(GL_FRAMEBUFFER, o.fbo);
     glViewport(0, 0, 2 * eye_, eye_);
     glClear(GL_COLOR_BUFFER_BIT);
-    const GLuint prog = robot ? robotRim_ : rim_;
+    const GLuint prog = paw ? pawRim_ : robot ? robotRim_ : rim_;
     glUseProgram(prog);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, scratchTex_);
@@ -758,7 +887,9 @@ void Gpu::Rim(Output &o, const handmesh::Quad &q, const Style &st, bool robot) {
     glUniform1f(glGetUniformLocation(prog, "fres"), st.fres);
     glUniform1f(glGetUniformLocation(prog, "rimPow"), st.rimPow);
     glUniform3fv(glGetUniformLocation(prog, "glow"), 1, st.glow);
-    if (robot) {
+    if (paw) {
+        // the pixels as they are: nothing to set
+    } else if (robot) {
         glUniform3fv(glGetUniformLocation(prog, "shell"), 1, st.shell);
         glUniform3fv(glGetUniformLocation(prog, "dark"), 1, st.dark);
         glUniform3fv(glGetUniformLocation(prog, "accent"), 1, st.accent);
@@ -909,7 +1040,10 @@ constexpr ColourPreset kColours[] = {
     {"red", {0.95f, 0.18f, 0.20f}}, {"orange", {1.0f, 0.48f, 0.12f}},
     {"yellow", {1.0f, 0.84f, 0.12f}}, {"green", {0.20f, 0.82f, 0.33f}},
     {"blue", {0.20f, 0.48f, 1.0f}}, {"purple", {0.66f, 0.33f, 0.92f}},
-    {"black", {0.055f, 0.065f, 0.085f}}, {"white", {1.0f, 1.0f, 1.0f}}
+    {"black", {0.055f, 0.065f, 0.085f}}, {"white", {1.0f, 1.0f, 1.0f}},
+    // the paw: not a tint (Tinted's blue here is unused): it picks the paw model and its own
+    // palette (kPawFs); the rgb is the fur's, #3c79a5, for the swatch
+    {"paw", {0.2353f, 0.4745f, 0.6471f}}
 };
 const ColourPreset *FindColour(const std::string &name) {
     for (const auto &preset : kColours) if (name == preset.name) return &preset;
@@ -959,18 +1093,27 @@ Look ReadLook(std::string &log) {
     return k;
 }
 
+// The model a look draws: the paw (HANDS_VIEW_COLOUR=paw) is a colour in the menu, but its own
+// model underneath, whatever HANDS_VIEW_MODEL says.
+int ModelOf(const Look &look) {
+    static const int paw = handskin::FindModel("paw");
+    return look.colour == "paw" && paw >= 0 ? paw : look.model;
+}
+bool IsPaw(int model) { return model >= 0 && handasset::kModel[model].hands[0].cls != nullptr; }
+
 // How a hand is drawn, the CPU's part: pose it (a model, the robot) or build its mesh (the
 // capsules), and place its square. False if there's nothing to draw. `mesh` holds the capsules'
 // mesh, or the model's or the robot's posed points (its bounds).
 bool Prepare(const Look &look, const handcut::Hand &h, const double headPos[3], const double eyes[2][3],
              handmesh::Mesh &mesh, handskin::Bones &bones, handrobot::Bones &robot, handmesh::Quad &q) {
-    if (look.model == kRobot) {
+    const int model = ModelOf(look);
+    if (model == kRobot) {
         if (!handrobot::Pose(h, robot)) return false;
         handrobot::Points(robot, 4, mesh);
         return handmesh::Place(mesh, eyes, 0.05, q);
     }
-    if (look.model >= 0) {
-        if (!handskin::Pose(look.model, h, bones)) return false;
+    if (model >= 0) {
+        if (!handskin::Pose(model, h, bones)) return false;
         handskin::Points(h.right, bones, 3, mesh);   // a third of the vertices: the square has a margin
         return handmesh::Place(mesh, eyes, 0.05, q);
     }
@@ -1043,6 +1186,7 @@ Style Flashed(const Style &st, float f) {
         o.shell[i] += (cyan[i] - o.shell[i]) * 0.5f * f;
         o.accent[i] += (1.0f - o.accent[i]) * 0.6f * f;
     }
+    o.flash = f;
     o.body += (1.0f - o.body) * 0.5f * f, o.fres += (1.0f - o.fres) * 0.5f * f, o.tip += (1.0f - o.tip) * f;
     for (float &op : o.opacity) op += (1.0f - op) * 0.5f * f;
     return o;
@@ -1051,11 +1195,13 @@ Style Flashed(const Style &st, float f) {
 void Render(Gpu &gpu, Output &o, const Look &look, const handcut::Hand &h, const handmesh::Mesh &mesh,
             const handskin::Bones &bones, const handrobot::Bones &robot, const handmesh::Quad &q, const double eyes[2][3]) {
     const Style coloured = Tinted(*look.style, look.colour);
-    if (look.model == kRobot) return gpu.DrawRobot(o, robot, q, eyes, coloured);
+    const int model = ModelOf(look);
+    if (model == kRobot) return gpu.DrawRobot(o, robot, q, eyes, coloured);
     float tips[15];
     for (int f = 0; f < 5; ++f)
         for (int i = 0; i < 3; ++i) tips[3 * f + i] = h.p[4 + 4 * f][i];
-    if (look.model >= 0) gpu.DrawModel(o, h.right, bones, q, eyes, tips, CutOf(mesh, bones), coloured);
+    if (IsPaw(model)) gpu.DrawPaw(o, h.right, bones, q, eyes, coloured);
+    else if (model >= 0) gpu.DrawModel(o, h.right, bones, q, eyes, tips, CutOf(mesh, bones), coloured);
     else gpu.Draw(o, mesh, q, eyes, tips, coloured);
 }
 
@@ -1407,7 +1553,7 @@ int main(int argc, char **argv) {
                 const Style st = Flashed(Tinted(*look.style, look.colour), flash);
                 Look lit = look;
                 lit.style = &st;
-                lit.colour = "white"; // already tinted before the cyan flash
+                if (look.colour != "paw") lit.colour = "white"; // already tinted before the cyan flash
                 Render(gpu, s.out[pick], lit, *h, mesh, bones, robot, q, eyes);
             } else {
                 Render(gpu, s.out[pick], look, *h, mesh, bones, robot, q, eyes);

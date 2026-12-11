@@ -11,8 +11,9 @@ https://github.com/user-attachments/assets/5018c196-aec9-4d24-bae9-d963316f9b3a
 
 ## What it does
 
-- Shows tracked 3D hands in SteamVR, with eight colour presets and adjustable smoothing.
+- Shows tracked 3D hands in SteamVR, with eight colour presets, a blue paw (arm, wristband and beans included) and adjustable smoothing.
 - Lets you point, pinch to click, drag, and optionally touch supported dashboard panels with your fingertips.
+- Opens the SteamVR menu when you touch your thumb and index fingertips with your palm facing the headset, like Meta Quest's palm pinch (`MENU_GESTURE=0` in `~/.config/framehands/config` turns it off; a pinch with the palm turned away is still a click).
 - Adds wrist rotation to pinch drags so SteamVR can tilt a floating window from its grab handle.
 - Provides a FrameHands dashboard panel to control tracking, hand visuals, touch, and updates.
 - Can pause tracking while a local VR game is active. Detection of PC-streamed games is not yet reliable.
