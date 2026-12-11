@@ -7,6 +7,7 @@
 // palm pinch opens its menu. That pinch is not a click. The pointer's ray and clicks run as
 // before: when GESTURE_INPUT or HANDS_TOUCH is on.
 #include "../../config/ftsock.h"
+#include "../../renderer/controllerscan.h"
 #include "../../renderer/handcut.h"
 #include "palm_menu.h"
 #include "pointer_aim.h"
@@ -216,6 +217,8 @@ int main() {
     // the service's start condition has always had it: with neither, this helper runs for the menu alone.
     bool menuOn = handcut::Setting("MENU_GESTURE", "1") != "0";
     bool pointerOn = handcut::Setting("GESTURE_INPUT", "0") == "1" || touchOn;
+    controllerhold::Scanner heldScan;
+    bool controllerPause = handcut::Setting("HANDS_CONTROLLER_PAUSE", "1") != "0";
     palm_menu::Detector menu;
     bool menuTrig[2]{};
     // The system button's tap, a step at a time: connect the controller (role, show), press once it's
@@ -305,6 +308,7 @@ int main() {
             debug = handcut::Setting("DEBUG", "0") == "1";
             smoothness = pointerSmoothness();
             menuOn = handcut::Setting("MENU_GESTURE", "1") != "0";
+            controllerPause = handcut::Setting("HANDS_CONTROLLER_PAUSE", "1") != "0";
             pointerOn = handcut::Setting("GESTURE_INPUT", "0") == "1" || touchOn;
         }
         vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount]{};
@@ -318,6 +322,10 @@ int main() {
         const handcut::Hand *measured[2]{};
         if (fresh) for (const auto &h : hands.shown()) side[h.right ? 1 : 0] = &h;
         if (fresh) for (const auto &h : hands.seen()) measured[h.right ? 1 : 0] = &h;
+        // A hand whose controller is picked up isn't one to point, click or open the menu with.
+        heldScan.Update(now, controllerPause);
+        for (int s = 0; s < 2; ++s)
+            if (heldScan.held(s)) side[s] = measured[s] = nullptr;
         // The menu gesture, first: a pinch it takes is not a click.
         for (int s = 0; s < 2; ++s) {
             const auto &g = hands.pinch(s);

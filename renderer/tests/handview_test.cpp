@@ -11,6 +11,7 @@
 #include "../handskin.h"
 #include "../roomview.h"
 #include "../../pointer/helper/palm_menu.h"
+#include "../controllerhold.h"
 
 #include <sys/stat.h>
 #include <unistd.h>
@@ -739,7 +740,44 @@ void TestPalmMenu() {
     }
 }
 
+// A picked-up controller takes its own hand out; the other side is judged alone.
+void TestControllerHold() {
+    controllerhold::Side left, right;
+    int64_t t = 1'000'000'000;
+    const int64_t ms = 1'000'000;
+    CHECK(!left.Update(false, t) && !right.Update(false, t));
+    // the left controller is picked up: held after 200 ms of use, not before
+    CHECK(!left.Update(true, t += 50 * ms));
+    CHECK(!left.Update(true, t += 100 * ms));
+    CHECK(left.Update(true, t += 100 * ms));
+    CHECK(!right.Update(false, t));   // the right hand is still a hand
+    // a bump on the table (use for under 200 ms) is not a pickup
+    controllerhold::Side bump;
+    bump.Update(false, t);
+    CHECK(!bump.Update(true, t += 10 * ms));
+    CHECK(!bump.Update(true, t += 100 * ms));
+    CHECK(!bump.Update(false, t += 10 * ms));
+    CHECK(!bump.Update(true, t += 100 * ms));   // the clock starts again
+    // a held controller's idle blips don't give the hand back; 3 s without use does
+    CHECK(left.Update(false, t += 10 * ms));
+    CHECK(left.Update(false, t += 1500 * ms));
+    CHECK(left.Update(true, t += 10 * ms));
+    CHECK(left.Update(false, t += 10 * ms));
+    CHECK(left.Update(false, t += 2900 * ms));
+    CHECK(!left.Update(false, t += 200 * ms));
+    // back in use: held again after the same moment, the right side untouched all along
+    CHECK(!left.Update(true, t += 10 * ms));
+    CHECK(left.Update(true, t += 250 * ms));
+    CHECK(!right.Update(false, t));
+    // both at once, independently
+    CHECK(right.Update(true, t += 10 * ms) == false);
+    CHECK(right.Update(true, t += 250 * ms) && left.held());
+    left.Reset();
+    CHECK(!left.held() && right.held());
+}
+
 int main() {
+    TestControllerHold();
     TestPaw();
     TestPalmMenu();
     TestRoomView();

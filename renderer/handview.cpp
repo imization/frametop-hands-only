@@ -16,7 +16,9 @@
 //                prints the CPU it took, per draw and of one core, and the wait for the GPU after
 //
 // The hands come from fh-hands' shared files (handcut::Hands, in the standing universe,
-// predicted to display time). A hand near its side's physical controller is hidden.
+// predicted to display time). A hand near its side's physical controller is hidden, and so is a hand
+// whose controller is picked up (HANDS_CONTROLLER_PAUSE=0 in the config turns that off; each side alone,
+// controllerhold.h).
 // The overlays draw in games; they do not provide game input.
 //
 // Each hand has an overlay of its own (handmesh.h): a square at the hand, facing the head, side by
@@ -45,6 +47,7 @@
 //                             second) -> "ok" and a line each: "<CLOCK_MONOTONIC ns> <3x4 row-major,
 //                             standing universe>" (for diagnostic capture)
 #include "../config/ftsock.h"
+#include "controllerscan.h"
 #include "gpuctx.h"
 #include "handcut.h"
 #include "handhold.h"
@@ -1381,11 +1384,14 @@ int main(int argc, char **argv) {
     constexpr size_t kHeadPoses = 600;
     int64_t headAt = 0;
 
+    controllerhold::Scanner controllers;   // which hand's controller is picked up
+    bool controllerPause = handcut::Setting("HANDS_CONTROLLER_PAUSE", "1") != "0";
     while (!g_stop && (seconds <= 0 || (MonoNs() - start) / 1e9 < seconds)) {
         const auto tick = std::chrono::steady_clock::now();
         const int64_t now = MonoNs();
         if (now >= nextSmoothSettings) {
             nextSmoothSettings = now + 750'000'000ll;
+            controllerPause = handcut::Setting("HANDS_CONTROLLER_PAUSE", "1") != "0";
             const std::string colour = handcut::Setting("HANDS_VIEW_COLOUR", "white");
             if (FindColour(colour) && colour != look.colour) {
                 look.colour = colour;
@@ -1491,6 +1497,7 @@ int main(int argc, char **argv) {
         if (hp.bPoseIsValid) handcut::EyePositions(head, eyes);
         const double headPos[3] = {head.m[0][3], head.m[1][3], head.m[2][3]};
         const bool heard = now - g_word.atNs < 3'000'000'000;
+        controllers.Update(now, controllerPause && !demo);
 
         for (int si = 0; si < 2; ++si) {
             Side &s = sides[si];
@@ -1503,6 +1510,7 @@ int main(int argc, char **argv) {
             if (!hp.bPoseIsValid) why = "no head pose";
             else if (roomOn && !demo && !look.inRoom) why = "Room View on";
             else if (demo) why = tracked ? nullptr : "not tracked";
+            else if (controllers.held(si)) why = "controller held";
             else if (heard ? g_word.side[si] == 2 : tracked && ControllerAt(si, palm, poses, now))
                 why = heard ? "controller (helper)" : "controller near";
             // the pose to draw: the tracked one, blended in; a lost one held still a while
